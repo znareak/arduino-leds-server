@@ -57,6 +57,8 @@ let carroNombre = "";
 let videoFrames = 0; // contador de frames de video recibidos
 // Conexión del Arduino genérico
 let arduinoWs: WebSocket | null = null;
+// Conexión del dispositivo con altavoz (puente serial propio)
+let altavozWs: WebSocket | null = null;
 // Guardamos todas las conexiones del frontend
 const frontendClients = new Set<WebSocket>();
 
@@ -78,6 +80,9 @@ let lastArduinoFrame = 0; // timestamp de la última trama recibida del Arduino
 // onda: 0-3 (2 bits), frecuencia: 0-63 (6 bits)
 const generador = { onda: 0, frecuencia: 0, actualizado: 0 };
 
+// Altavoz: on/off + frecuencia en Hz (0-20000), controlado por serial
+const altavoz = { activo: false, frecuencia: 440, actualizado: 0 };
+
 // Pata hexápodo 3-DOF: estado actual de los 3 servos (grados, 0-180)
 // El estado canónico lo reporta el puente Python (control_pata.py) como
 // {"pata":{"coxa":..,"femur":..,"tibia":..,"gesto":..}}
@@ -94,6 +99,11 @@ function clampAngulo(v: number): number {
   return Math.max(0, Math.min(180, Math.round(v)));
 }
 
+// Recorta una frecuencia de altavoz al rango audible (0-20000 Hz)
+function clampFrecuencia(v: number): number {
+  return Math.max(0, Math.min(20000, Math.round(v)));
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -107,6 +117,7 @@ function getServerInfo() {
     carroOnline: carroWs !== null && carroWs.readyState === WebSocket.OPEN,
     carroNombre: carroNombre || null,
     arduinoOnline: arduinoWs !== null && arduinoWs.readyState === WebSocket.OPEN,
+    altavozOnline: altavozWs !== null && altavozWs.readyState === WebSocket.OPEN,
     sensoresOnline: sensoresActivos,
     sensores: canales.map((c) => ({
       valor: c.valor,
@@ -115,6 +126,7 @@ function getServerInfo() {
     })),
     frontendsOnline: frontendClients.size,
     generador: { onda: generador.onda, frecuencia: generador.frecuencia },
+    altavoz: { activo: altavoz.activo, frecuencia: altavoz.frecuencia },
     pata: {
       coxa: pata.coxa,
       femur: pata.femur,
@@ -135,6 +147,14 @@ function sendToCarro(data: string): boolean {
 function sendToArduino(data: string): boolean {
   if (arduinoWs && arduinoWs.readyState === WebSocket.OPEN) {
     arduinoWs.send(data);
+    return true;
+  }
+  return false;
+}
+
+function sendToAltavoz(data: string): boolean {
+  if (altavozWs && altavozWs.readyState === WebSocket.OPEN) {
+    altavozWs.send(data);
     return true;
   }
   return false;
@@ -270,7 +290,7 @@ wss.on("connection", (ws: WebSocket, req) => {
 
   // El primer mensaje define el tipo de cliente
   let registered = false;
-  let clientType: "frontend" | "carro" | "arduino" | null = null;
+  let clientType: "frontend" | "carro" | "arduino" | "altavoz" | null = null;
 
   ws.on("message", (raw, isBinary) => {
     // Video: frames binarios del carro → reenviar intactos a los frontends
@@ -350,6 +370,31 @@ wss.on("connection", (ws: WebSocket, req) => {
         return;
       }
 
+      // 2.5) Dispositivo con altavoz: envía "altavoz"
+      if (text === "altavoz") {
+        registered = true;
+        clientType = "altavoz";
+        // Slot único: una reconexión genera un socket nuevo
+        if (altavozWs && altavozWs !== ws) {
+          altavozWs.close();
+        }
+        altavozWs = ws;
+        console.log(`🔊 Altavoz conectado`);
+        // Reaplica el estado guardado (on/off + frecuencia)
+        if (altavoz.actualizado > 0) {
+          altavozWs.send(
+            JSON.stringify({
+              cmd: "altavoz",
+              activo: altavoz.activo,
+              frecuencia: altavoz.frecuencia,
+            }),
+          );
+        }
+        broadcastToFrontends(JSON.stringify({ event: "altavoz_connected" }));
+        broadcastServerInfo();
+        return;
+      }
+
       // 3) Frontend
       if (text === "frontend") {
         registered = true;
@@ -362,6 +407,7 @@ wss.on("connection", (ws: WebSocket, req) => {
             carroOnline: carroWs !== null && carroWs.readyState === WebSocket.OPEN,
             carroNombre: carroNombre || null,
             arduinoOnline: arduinoWs !== null && arduinoWs.readyState === WebSocket.OPEN,
+            altavozOnline: altavozWs !== null && altavozWs.readyState === WebSocket.OPEN,
             sensoresOnline: sensoresActivos,
             sensores: canales.map((c) => ({
               valor: c.valor,
@@ -372,6 +418,7 @@ wss.on("connection", (ws: WebSocket, req) => {
             wsUrl: WS_URL,
             port: PORT,
             generador: { onda: generador.onda, frecuencia: generador.frecuencia },
+            altavoz: { activo: altavoz.activo, frecuencia: altavoz.frecuencia },
             pata: {
               coxa: pata.coxa,
               femur: pata.femur,
@@ -439,6 +486,13 @@ wss.on("connection", (ws: WebSocket, req) => {
         broadcastSensores();
       }
       broadcastToFrontends(JSON.stringify({ event: "arduino_msg", data: text }));
+      return;
+    }
+
+    // Altavoz → Backend: reenviar líneas de texto (acks/telemetría del firmware)
+    if (clientType === "altavoz") {
+      console.log(`🔊 Altavoz: ${text}`);
+      broadcastToFrontends(JSON.stringify({ event: "altavoz_msg", data: text }));
       return;
     }
 
@@ -551,6 +605,26 @@ wss.on("connection", (ws: WebSocket, req) => {
           return;
         }
 
+        // ¿Comando para el altavoz? (el puente serial reenvía el JSON al dispositivo)
+        //   {cmd:"altavoz", activo: true|false, frecuencia: 0-20000 Hz}
+        if (json.cmd === "altavoz") {
+          const activo = typeof json.activo === "boolean" ? json.activo : altavoz.activo;
+          const frecuencia = Number.isFinite(json.frecuencia)
+            ? clampFrecuencia(json.frecuencia)
+            : altavoz.frecuencia;
+          altavoz.activo = activo;
+          altavoz.frecuencia = frecuencia;
+          altavoz.actualizado = Date.now();
+          console.log(`🔊 Frontend → Altavoz: activo=${activo} frecuencia=${frecuencia}`);
+          const enviado = sendToAltavoz(JSON.stringify({ cmd: "altavoz", activo, frecuencia }));
+          // Sincroniza el estado en todas las webs
+          broadcastToFrontends(
+            JSON.stringify({ event: "altavoz", activo, frecuencia, delivered: enviado }),
+          );
+          ws.send(JSON.stringify({ event: "sent_cmd", data: "altavoz", delivered: enviado }));
+          return;
+        }
+
         // ¿JSON con comando para el carro?
         if (json.cmd || json.var) {
           console.log(`📤 Frontend → Carro: ${text}`);
@@ -596,6 +670,11 @@ wss.on("connection", (ws: WebSocket, req) => {
       console.log("🔌 Arduino desconectado");
       broadcastToFrontends(JSON.stringify({ event: "arduino_disconnected" }));
       broadcastServerInfo();
+    } else if (ws === altavozWs) {
+      altavozWs = null;
+      console.log("🔊 Altavoz desconectado");
+      broadcastToFrontends(JSON.stringify({ event: "altavoz_disconnected" }));
+      broadcastServerInfo();
     } else {
       frontendClients.delete(ws);
       console.log("🔌 Frontend desconectado");
@@ -618,6 +697,9 @@ setInterval(() => {
   }
   if (arduinoWs && arduinoWs.readyState === WebSocket.OPEN) {
     arduinoWs.ping();
+  }
+  if (altavozWs && altavozWs.readyState === WebSocket.OPEN) {
+    altavozWs.ping();
   }
   for (const ws of frontendClients) {
     if (ws.readyState === WebSocket.OPEN) {

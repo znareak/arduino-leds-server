@@ -139,7 +139,10 @@
         color: #fafafa;
         font-weight: 500;
     }
-    .nav-item .material-symbols-outlined { font-size: 16px; }
+    .nav-item .material-symbols-outlined {
+        font-size: 18px;
+        font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 24;
+    }
     .nav-item.nav-active .material-symbols-outlined { color: #fafafa; }
 
     .nav-label {
@@ -441,6 +444,13 @@
                     <span>Generador</span>
                 </span>
             </button>
+            <button class="nav-item" data-view="altavoz" id="nav-altavoz">
+                <span class="flex items-center gap-2.5">
+                    <span class="material-symbols-outlined">speaker</span>
+                    <span>Altavoz</span>
+                </span>
+                <span class="w-2 h-2 rounded-full bg-[#f87171]" id="side-led-altavoz" title="Estado del altavoz"></span>
+            </button>
         </div>
 
         <div class="flex flex-col gap-0.5">
@@ -723,6 +733,43 @@
             </div>
         </div>
 
+        <!-- ============ VISTA: ALTAVOZ ============ -->
+        <div id="view-altavoz" class="view hidden w-full max-w-4xl px-md">
+            <div class="w-full">
+                <div class="flex items-center justify-between mb-md">
+                    <h2 class="text-lg font-semibold tracking-tight text-foreground">Altavoz — Control por Serial</h2>
+                    <span class="status-chip" id="altavoz-status">SIN CONEXIÓN</span>
+                </div>
+                <div class="flex flex-col gap-lg">
+                    <div class="bg-card border border-border/50 rounded-xl shadow-sm flex items-center justify-between px-lg py-md">
+                        <div class="flex items-center gap-sm">
+                            <span class="material-symbols-outlined text-foreground/70">speaker</span>
+                            <div class="flex flex-col">
+                                <span class="cmp-label">Estado</span>
+                                <span class="text-[13px] text-muted-foreground" id="altavoz-estado-txt">Apagado</span>
+                            </div>
+                        </div>
+                        <button id="altavoz-toggle" class="cam-toggle">🔇 Encender</button>
+                    </div>
+                    <div class="bg-card border border-border/50 rounded-xl shadow-sm flex flex-col gap-sm px-lg py-md">
+                        <div class="flex justify-between items-center">
+                            <span class="cmp-label">Frecuencia</span>
+                            <span class="font-mono text-[13px] font-medium text-foreground" id="altavoz-freq-val">440 Hz</span>
+                        </div>
+                        <input type="range" id="altavoz-freq-slider" min="0" max="20000" step="1" value="440" class="w-full">
+                        <div class="flex items-center gap-2 font-mono text-[11px]">
+                            <span class="text-muted-foreground">Hz</span>
+                            <input type="number" id="altavoz-freq-input" min="0" max="20000" step="1" value="440" class="bg-white/5 border border-border/50 rounded-md px-2 py-1 w-28 text-foreground outline-none focus:border-foreground/40">
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-center gap-sm text-center">
+                        <span class="material-symbols-outlined text-muted-foreground text-[13px]">info</span>
+                        <span class="text-[11px] leading-[16px] text-muted-foreground">Comando por serial: <span class="text-foreground/70 font-mono">{"cmd":"altavoz","activo":bool,"frecuencia":0-20000}</span> · el puente lo reenvía al dispositivo con salto de línea.</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- ============ VISTA: PATA (HEXÁPODO 3-DOF) ============ -->
         <div id="view-pata" class="view hidden w-full max-w-5xl px-md">
             <div class="w-full">
@@ -909,6 +956,20 @@
         let genChart = null;
         let genAnimRaf = 0; // id del bucle de animación
 
+        // Altavoz refs
+        const altavozStatus = document.getElementById('altavoz-status');
+        const altavozToggle = document.getElementById('altavoz-toggle');
+        const altavozEstadoTxt = document.getElementById('altavoz-estado-txt');
+        const altavozFreqSlider = document.getElementById('altavoz-freq-slider');
+        const altavozFreqVal = document.getElementById('altavoz-freq-val');
+        const altavozFreqInput = document.getElementById('altavoz-freq-input');
+        const sideLedAltavoz = document.getElementById('side-led-altavoz');
+        let altavozOnline = false;
+        let altavozActivo = false;
+        let altavozFrecuencia = 440;
+        let altavozDragging = false;
+        let altavozSendTimer = null;
+
         // Teclas especiales que NO se envían al Arduino (solo visuales)
         const SKIP_KEYS = ['caps', 'shift', 'enter', 'backspace', ' '];
 
@@ -995,6 +1056,13 @@
             }
             if (data.sensores) updateSensores(data.sensores, false);
             if (data.generador) setGeneradorUI(data.generador.onda, data.generador.frecuencia);
+            if (data.altavoz) setAltavozUI(data.altavoz.activo, data.altavoz.frecuencia);
+            if (data.altavozOnline !== undefined) {
+                altavozOnline = data.altavozOnline;
+                setSideLed(sideLedAltavoz, data.altavozOnline);
+                if (!data.altavozOnline) setAltavozStatus('SIN CONEXIÓN');
+                else if (altavozStatus.textContent === 'SIN CONEXIÓN') setAltavozStatus('CONECTADO', 'status-chip ok');
+            }
             if (data.pata) setPataState(data.pata.coxa, data.pata.femur, data.pata.tibia, data.pata.gesto);
         }
 
@@ -1370,6 +1438,44 @@
                 return;
             }
             ws.send(JSON.stringify({ cmd: 'onda', onda, frecuencia }));
+        }
+
+        // --- Altavoz (control por serial) ---
+        function setAltavozStatus(txt, cls) {
+            altavozStatus.textContent = txt;
+            altavozStatus.className = cls || 'status-chip';
+        }
+
+        function setAltavozUI(activo, frecuencia) {
+            if (!Number.isFinite(frecuencia)) frecuencia = 440;
+            frecuencia = Math.max(0, Math.min(20000, Math.round(frecuencia)));
+            altavozActivo = !!activo;
+            altavozFrecuencia = frecuencia;
+            altavozToggle.textContent = altavozActivo ? '🔊 Apagar' : '🔇 Encender';
+            altavozToggle.classList.toggle('cam-toggle-on', altavozActivo);
+            altavozEstadoTxt.textContent = altavozActivo
+                ? `Sonando a ${frecuencia} Hz`
+                : 'Apagado';
+            // No pisa los controles si el usuario los está arrastrando
+            if (!altavozDragging) {
+                altavozFreqSlider.value = frecuencia;
+                altavozFreqInput.value = frecuencia;
+                altavozFreqVal.textContent = `${frecuencia} Hz`;
+            }
+        }
+
+        function sendAltavoz() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                terminalLog('⚠️ Altavoz: sin conexión al servidor', 'text-[#f87171]');
+                return;
+            }
+            const payload = JSON.stringify({
+                cmd: 'altavoz',
+                activo: altavozActivo,
+                frecuencia: altavozFrecuencia,
+            });
+            ws.send(payload);
+            terminalLog(`🔊 Altavoz: ${payload}`, 'text-[#fb923c]');
         }
 
         // --- Gráfica del generador (previsualización en tiempo real) ---
@@ -1750,6 +1856,24 @@
                     setSideLed(sideLedSensores, false);
                     setSideLed(sideLedPata, false);
                     setPataStatus('SIN CONEXIÓN');
+                } else if (msg.event === 'altavoz_connected') {
+                    altavozOnline = true;
+                    setSideLed(sideLedAltavoz, true);
+                    setAltavozStatus('CONECTADO', 'status-chip ok');
+                    terminalLog('🔊 Altavoz conectado', 'text-[#4ade80]');
+                } else if (msg.event === 'altavoz_disconnected') {
+                    altavozOnline = false;
+                    setSideLed(sideLedAltavoz, false);
+                    setAltavozStatus('SIN CONEXIÓN');
+                    terminalLog('🔊 Altavoz desconectado', 'text-[#f87171]');
+                } else if (msg.event === 'altavoz_msg') {
+                    terminalLog(`🔊 Altavoz: ${msg.data}`, 'text-[#c7c6c6]');
+                } else if (msg.event === 'altavoz') {
+                    setAltavozUI(msg.activo, msg.frecuencia);
+                    setAltavozStatus(
+                        msg.delivered ? 'ENVIADO ✓' : 'OFFLINE ❌',
+                        msg.delivered ? 'status-chip ok' : 'status-chip err',
+                    );
                 } else if (msg.event === 'arduino_msg') {
                     terminalLog(`📥 Arduino: ${msg.data}`, 'text-[#c7c6c6]');
                 } else if (msg.event === 'sent_cmd') {
@@ -1762,6 +1886,14 @@
                     if (msg.data === 'pata') {
                         setPataStatus(
                             msg.delivered ? 'ENVIADO ✓' : 'ARDUINO OFFLINE ❌',
+                            msg.delivered
+                                ? 'status-chip ok'
+                                : 'status-chip err',
+                        );
+                    }
+                    if (msg.data === 'altavoz') {
+                        setAltavozStatus(
+                            msg.delivered ? 'ENVIADO ✓' : 'OFFLINE ❌',
                             msg.delivered
                                 ? 'status-chip ok'
                                 : 'status-chip err',
@@ -1827,13 +1959,14 @@
 
         // --- Navegación lateral (vistas) ---
         let activeView = 'carro';
-        const VIEW_TITLES = { carro: 'Carro', arduino: 'Arduino', sensores: 'Sensores', generador: 'Generador', pata: 'Pata' };
+        const VIEW_TITLES = { carro: 'Carro', arduino: 'Arduino', sensores: 'Sensores', generador: 'Generador', altavoz: 'Altavoz', pata: 'Pata' };
         const breadcrumbView = document.getElementById('breadcrumb-view');
         const viewEls = {
             carro: document.getElementById('view-carro'),
             arduino: document.getElementById('view-arduino'),
             sensores: document.getElementById('view-sensores'),
             generador: document.getElementById('view-generador'),
+            altavoz: document.getElementById('view-altavoz'),
             pata: document.getElementById('view-pata'),
         };
         function switchView(view) {
@@ -1848,7 +1981,7 @@
                 el.classList.toggle('hidden', name !== view);
             });
             // El panel de tecla pulsada solo tiene sentido en Carro/Arduino
-            keyPanel.classList.toggle('hidden', view === 'sensores' || view === 'generador' || view === 'pata');
+            keyPanel.classList.toggle('hidden', view === 'sensores' || view === 'generador' || view === 'altavoz' || view === 'pata');
             // La gráfica ECharts necesita redimensionarse al hacerse visible
             if (view === 'generador' && genChart) {
                 genChart.resize();
@@ -1876,8 +2009,8 @@
 
             const key = e.key;
 
-            // En las vistas Sensores, Generador y Pata el teclado físico no envía nada
-            if (activeView === 'sensores' || activeView === 'generador' || activeView === 'pata') return;
+            // En las vistas Sensores, Generador, Altavoz y Pata el teclado físico no envía nada
+            if (activeView === 'sensores' || activeView === 'generador' || activeView === 'altavoz' || activeView === 'pata') return;
 
             // En la vista Carro: flechas controlan el carro
             if (activeView === 'carro') {
@@ -1979,6 +2112,45 @@
             genDragging = false;
             clearTimeout(genSendTimer);
             sendGenerador(genOndaActual(), parseInt(genSlider.value, 10));
+        });
+
+        // --- Altavoz: toggle on/off + frecuencia ---
+        altavozToggle.addEventListener('click', () => {
+            altavozActivo = !altavozActivo;
+            setAltavozUI(altavozActivo, altavozFrecuencia);
+            sendAltavoz();
+        });
+        altavozFreqSlider.addEventListener('input', () => {
+            altavozDragging = true;
+            altavozFrecuencia = parseInt(altavozFreqSlider.value, 10) || 0;
+            altavozFreqVal.textContent = `${altavozFrecuencia} Hz`;
+            altavozFreqInput.value = altavozFrecuencia;
+            if (altavozActivo) altavozEstadoTxt.textContent = `Sonando a ${altavozFrecuencia} Hz`;
+            clearTimeout(altavozSendTimer);
+            // Trailing throttle de 60 ms: fluido al arrastrar, sin saturar el puente
+            altavozSendTimer = setTimeout(sendAltavoz, 60);
+        });
+        altavozFreqSlider.addEventListener('change', () => {
+            altavozDragging = false;
+            clearTimeout(altavozSendTimer);
+            sendAltavoz();
+        });
+        altavozFreqInput.addEventListener('input', () => {
+            altavozDragging = true;
+            let v = parseInt(altavozFreqInput.value, 10);
+            if (!Number.isFinite(v)) return;
+            v = Math.max(0, Math.min(20000, v));
+            altavozFrecuencia = v;
+            altavozFreqSlider.value = v;
+            altavozFreqVal.textContent = `${v} Hz`;
+            if (altavozActivo) altavozEstadoTxt.textContent = `Sonando a ${v} Hz`;
+            clearTimeout(altavozSendTimer);
+            altavozSendTimer = setTimeout(sendAltavoz, 60);
+        });
+        altavozFreqInput.addEventListener('change', () => {
+            altavozDragging = false;
+            clearTimeout(altavozSendTimer);
+            sendAltavoz();
         });
 
         // --- Carro: toggle de cámara ---
@@ -2100,6 +2272,7 @@
             { view: 'arduino', title: 'Arduino', icon: 'keyboard', desc: 'Teclado → puerto serie' },
             { view: 'sensores', title: 'Sensores', icon: 'monitoring', desc: '4 canales ADC (0–1023)' },
             { view: 'generador', title: 'Generador', icon: 'graphic_eq', desc: 'FPGA — onda y frecuencia' },
+            { view: 'altavoz', title: 'Altavoz', icon: 'speaker', desc: 'On/off + frecuencia por serial' },
             { view: 'pata', title: 'Pata Hexápodo', icon: 'smart_toy', desc: 'Simulación 3-DOF + IK' },
         ];
         function renderSearchResults(query) {

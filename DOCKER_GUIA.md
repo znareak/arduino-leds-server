@@ -23,14 +23,10 @@ Desde la raíz del proyecto:
 docker build -t znareak/arduino-leds-server:latest .
 
 # Build para Raspberry Pi 4 (ARM64) desde PC
-docker buildx build --platform linux/arm64 \
-  -t znareak/arduino-leds-server:latest \
-  --push .
+docker buildx build --platform linux/arm64 -t znareak/arduino-leds-server:latest --push .
 
 # Build multi-arquitectura (PC + Raspberry Pi en una sola imagen)
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t znareak/arduino-leds-server:latest \
-  --push .
+docker buildx build --platform linux/amd64,linux/arm64 -t znareak/arduino-leds-server:latest --push .
 ```
 
 > 💡 **Solo la primera vez** con buildx: `docker buildx create --name multiarch --use`
