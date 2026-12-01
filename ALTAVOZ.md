@@ -26,13 +26,13 @@ El servidor envía al puente una línea JSON por comando y el puente la escribe
 en el puerto serie **terminada en `\n`** (lista para `readStringUntil('\n')`):
 
 ```json
-{"cmd":"altavoz","activo":true,"frecuencia":440}
+{ "cmd": "altavoz", "activo": true, "frecuencia": 440 }
 ```
 
-| Campo         | Tipo   | Valores                                        |
-| ------------- | ------ | ---------------------------------------------- |
-| `activo`      | bool   | `true` = encender tono, `false` = apagar       |
-| `frecuencia`  | int    | 0–20000 Hz (el servidor la recorta y redondea) |
+| Campo        | Tipo | Valores                                        |
+| ------------ | ---- | ---------------------------------------------- |
+| `activo`     | bool | `true` = encender tono, `false` = apagar       |
+| `frecuencia` | int  | 0–20000 Hz (el servidor la recorta y redondea) |
 
 ## Firmware del dispositivo (ejemplo Arduino)
 

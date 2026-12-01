@@ -2,6 +2,7 @@
   "name": "arduino-leds-server",
   "version": "1.0.0",
   "description": "Servidor WebSocket para comunicación entre frontend y Arduino",
+  "packageManager": "pnpm@9.15.0",
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch index.ts",

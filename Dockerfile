@@ -5,8 +5,8 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Instalar pnpm globalmente
-RUN npm install -g pnpm
+# Habilitar pnpm mediante corepack (versión controlada por packageManager)
+RUN corepack enable
 
 # Copiar archivos de dependencias primero (mejor cacheo de capas)
 COPY package.json pnpm-lock.yaml* ./
@@ -29,8 +29,8 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-# Instalar pnpm globalmente
-RUN npm install -g pnpm
+# Habilitar pnpm mediante corepack
+RUN corepack enable
 
 # Crear usuario no-root por seguridad
 RUN addgroup -g 1001 -S nodegroup && \
